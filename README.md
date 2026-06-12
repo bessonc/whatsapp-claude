@@ -126,10 +126,13 @@ The group name is case-insensitive.
 
 The Go bridge **must be running** before anything else works. On first start it displays a QR code — scan it with WhatsApp on your phone.
 
+With `"autostart": true` in `whatsapp.json` (the default), `wa_bridge.py` and `wa_monitor.py` will **start the bridge automatically** if it is not already running, and log a message when they do. You only need to manage it manually for the first QR-code scan.
+
 ### Startup options
 
 | Method | Command |
 |---|---|
+| **Auto (default)** | Daemons start it automatically via `autostart: true` |
 | **Systemd (recommended)** | `systemctl --user enable --now whatsapp-bridge` |
 | **Manual (foreground)** | `~/whatsapp-claude/bin/start-bridge` |
 | **Manual (background)** | `nohup ~/whatsapp-claude/bin/start-bridge > ~/whatsapp-claude/bridge.log 2>&1 &` |
@@ -191,10 +194,11 @@ You can start the bridge daemon directly from a terminal, without opening Claude
 nohup python3 ~/whatsapp-claude/wa_bridge.py foo \
   --poll 1min \
   --timeout 2h \
-  --tools WebSearch,Bash \
   > ~/whatsapp-claude/wa_bridge_foo.log 2>&1 &
 echo "Bridge PID: $!"
 ```
+
+Tools (`WebSearch`, `Bash`, `Read`) and `autostart` are set in `whatsapp.json` and need not be repeated on the command line unless overriding them.
 
 Useful options:
 
@@ -230,11 +234,21 @@ nohup python3 ~/whatsapp-claude/wa_bridge.py tof   --poll 5min > ~/whatsapp-clau
 
 ```json
 {
-  "group":   "Claude",
-  "poll":    "10min",
-  "timeout": "2h"
+  "group":     "Claude",
+  "poll":      "10min",
+  "timeout":   "2h",
+  "tools":     "WebSearch,Bash,Read",
+  "autostart": true
 }
 ```
+
+| Key | Default | Purpose |
+|---|---|---|
+| `group` | `Claude` | WhatsApp group name to monitor |
+| `poll` | `10min` | How often to check for new messages |
+| `timeout` | `2h` | Stop the daemon after this much idle time |
+| `tools` | `WebSearch,Bash,Read` | Tools allowed in `claude --print`. `Read` is required to load on-demand skills from `CLAUDE.md` |
+| `autostart` | `true` | Auto-start the bridge binary if it is not already running |
 
 Edit it to change defaults permanently without modifying launch commands.
 

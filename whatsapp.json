@@ -1,6 +1,7 @@
 {
-  "group":   "Claude",
-  "poll":    "10min",
-  "timeout": "2h",
-  "tools":   "WebSearch,Bash,Read"
+  "group":     "Claude",
+  "poll":      "10min",
+  "timeout":   "2h",
+  "tools":     "WebSearch,Bash,Read",
+  "autostart": true
 }

@@ -43,17 +43,48 @@ import argparse
 import json
 import os
 import re
+import socket
 import sqlite3
 import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 
 _DEFAULT_HOME = Path(os.environ.get("WHATSAPP_CLAUDE_DIR", str(Path.home() / "whatsapp-claude")))
 DEFAULT_DB    = _DEFAULT_HOME / "store" / "messages.db"
 DEFAULT_API   = "http://localhost:8080/api"
+
+
+def is_bridge_up(api_base: str) -> bool:
+    """Return True if the WhatsApp bridge REST API is reachable."""
+    p = urlparse(api_base)
+    try:
+        with socket.create_connection((p.hostname or "localhost", p.port or 8080), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def maybe_autostart(api_base: str, install_dir: Path, log_fn) -> None:
+    """Start the bridge binary if autostart is enabled and bridge is not running."""
+    if is_bridge_up(api_base):
+        return
+    bridge_bin = install_dir / "bin" / "whatsapp-bridge"
+    if not bridge_bin.exists():
+        log_fn(f"Bridge not running and binary not found at {bridge_bin} — continuing anyway")
+        return
+    log_fn(f"Bridge not running — starting {bridge_bin}")
+    subprocess.Popen([str(bridge_bin)], cwd=str(install_dir),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(10):
+        time.sleep(1)
+        if is_bridge_up(api_base):
+            log_fn("Bridge is up")
+            return
+    log_fn("Bridge started but not yet responding — continuing")
 
 
 def load_config() -> dict:
@@ -86,7 +117,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--db",      default=str(DEFAULT_DB),              help="Path to messages.db")
     p.add_argument("--model",   default="",                           help="Claude model override")
     p.add_argument("--api",     default=DEFAULT_API,                  help="WhatsApp bridge REST API base URL")
-    p.add_argument("--tools",   default=cfg.get("tools", "WebSearch,Bash,Read"), help="Comma-separated allowed tools for claude --print")
+    p.add_argument("--tools",     default=cfg.get("tools",     "WebSearch,Bash,Read"), help="Comma-separated allowed tools for claude --print")
+    p.add_argument("--autostart", default=cfg.get("autostart", True),
+                   action=argparse.BooleanOptionalAction,
+                   help="Auto-start the bridge binary if not running")
     return p.parse_args()
 
 
@@ -215,7 +249,10 @@ def main() -> None:
     prefix     = f"x {sid} "
     state_file = Path(f"/tmp/wa_bridge_{sid}.state")
 
-    log(sid, f"poll={poll}s timeout={timeout}s model={model or 'default'} group='{group_name}'")
+    log(sid, f"poll={poll}s timeout={timeout}s model={model or 'default'} group='{group_name}' autostart={args.autostart}")
+
+    if args.autostart:
+        maybe_autostart(api_base, _DEFAULT_HOME, lambda m: log(sid, m))
 
     group_jid = get_group_jid(db_path, group_name)
     log(sid, f"Group JID: {group_jid}")

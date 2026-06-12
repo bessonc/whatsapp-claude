@@ -17,13 +17,45 @@ Defaults: --poll 10min  --timeout 2h
 import argparse
 import json
 import os
+import socket
 import sqlite3
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 _DEFAULT_HOME = Path(os.environ.get("WHATSAPP_CLAUDE_DIR", str(Path.home() / "whatsapp-claude")))
 DEFAULT_DB    = _DEFAULT_HOME / "store" / "messages.db"
+
+
+def is_bridge_up(api_base: str) -> bool:
+    """Return True if the WhatsApp bridge REST API is reachable."""
+    p = urlparse(api_base)
+    try:
+        with socket.create_connection((p.hostname or "localhost", p.port or 8080), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def maybe_autostart(api_base: str, install_dir: Path, log_fn) -> None:
+    """Start the bridge binary if autostart is enabled and bridge is not running."""
+    if is_bridge_up(api_base):
+        return
+    bridge_bin = install_dir / "bin" / "whatsapp-bridge"
+    if not bridge_bin.exists():
+        log_fn(f"Bridge not running and binary not found at {bridge_bin} — continuing anyway")
+        return
+    log_fn(f"Bridge not running — starting {bridge_bin}")
+    subprocess.Popen([str(bridge_bin)], cwd=str(install_dir),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(10):
+        time.sleep(1)
+        if is_bridge_up(api_base):
+            log_fn("Bridge is up")
+            return
+    log_fn("Bridge started but not yet responding — continuing")
 
 
 def load_config() -> dict:
@@ -53,7 +85,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--poll",    default=cfg.get("poll",    "10min"),  help="Poll interval")
     p.add_argument("--timeout", default=cfg.get("timeout", "2h"),     help="Idle timeout before stopping")
     p.add_argument("--group",   default=cfg.get("group",   "Claude"), help="WhatsApp group name to monitor")
-    p.add_argument("--db",      default=str(DEFAULT_DB),              help="Path to messages.db")
+    p.add_argument("--db",        default=str(DEFAULT_DB),                       help="Path to messages.db")
+    p.add_argument("--api",       default=cfg.get("api", "http://localhost:8080/api"), help="WhatsApp bridge REST API base URL")
+    p.add_argument("--autostart", default=cfg.get("autostart", True),
+                   action=argparse.BooleanOptionalAction,
+                   help="Auto-start the bridge binary if not running")
     return p.parse_args()
 
 
@@ -140,7 +176,11 @@ def main() -> None:
     state_file = Path(f"/tmp/wa_monitor_{sid}.state")
     prefix     = f"x {sid} "
 
-    log("wa_monitor", f"session='{sid}' poll={poll}s timeout={timeout}s group='{group_name}'")
+    api_base   = args.api
+    log("wa_monitor", f"session='{sid}' poll={poll}s timeout={timeout}s group='{group_name}' autostart={args.autostart}")
+
+    if args.autostart:
+        maybe_autostart(api_base, _DEFAULT_HOME, lambda m: log("wa_monitor", m))
 
     # Record start time — used to ignore messages the bridge re-syncs from history
     daemon_start_ts = _ts_str(datetime.now())
