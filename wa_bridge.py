@@ -112,7 +112,14 @@ def get_group_jid(db_path: Path) -> str:
         conn.close()
 
 
-def fetch_messages(db_path: Path, prefix: str, last_rowid: int) -> tuple[list[dict], int]:
+def _ts_str(dt: datetime) -> str:
+    """Format datetime to match DB storage format: 2026-06-12 10:30:00+02:00"""
+    s = dt.astimezone().strftime('%Y-%m-%d %H:%M:%S%z')
+    return s[:-2] + ':' + s[-2:]
+
+
+def fetch_messages(db_path: Path, prefix: str, last_rowid: int,
+                   since_ts: str) -> tuple[list[dict], int]:
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         rows = conn.execute("""
@@ -123,8 +130,9 @@ def fetch_messages(db_path: Path, prefix: str, last_rowid: int) -> tuple[list[di
               AND m.is_from_me = 0
               AND LOWER(m.content) LIKE ?
               AND m.rowid > ?
+              AND m.timestamp >= ?
             ORDER BY m.rowid ASC
-        """, (f"{prefix}%", last_rowid)).fetchall()
+        """, (f"{prefix}%", last_rowid, since_ts)).fetchall()
     finally:
         conn.close()
 
@@ -197,17 +205,20 @@ def main() -> None:
     group_jid = get_group_jid(db_path)
     log(sid, f"Claude group JID: {group_jid}")
 
+    # Record start time — used to ignore messages the bridge re-syncs from history
+    daemon_start_ts = _ts_str(datetime.now())
+
     last_rowid = load_state(state_file)
-    if last_rowid == 0:
-        last_rowid = init_rowid(db_path)
-        save_state(state_file, last_rowid)
-        log(sid, f"Initialized at rowid={last_rowid} (monitoring from now)")
+    current_max = init_rowid(db_path)
+    last_rowid = max(last_rowid, current_max)  # skip anything already in DB at startup
+    save_state(state_file, last_rowid)
+    log(sid, f"Monitoring from rowid={last_rowid} ts={daemon_start_ts}")
 
     last_activity = datetime.now(timezone.utc)
 
     while True:
         try:
-            messages, last_rowid = fetch_messages(db_path, prefix, last_rowid)
+            messages, last_rowid = fetch_messages(db_path, prefix, last_rowid, daemon_start_ts)
             save_state(state_file, last_rowid)
 
             for msg in messages:
