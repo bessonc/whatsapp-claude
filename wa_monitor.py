@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""
+WhatsApp monitor for Claude sessions.
+
+Watches the 'Claude' WhatsApp group for 'X SESSION_ID <prompt>' messages and
+writes them to /tmp/wa_claude_SESSION_ID.json for Claude to pick up.
+
+Tracks the last processed rowid so it never rescans the full DB history.
+Multiple sessions can run in parallel — each is fully isolated by SESSION_ID.
+
+Usage: python3 wa_monitor.py SESSION_ID [--poll INTERVAL] [--timeout DURATION] [--db DB_PATH]
+
+INTERVAL / DURATION: plain seconds (600), minutes (10min, 15min), hours (1h, 2h).
+Defaults: --poll 10min  --timeout 2h
+"""
+
+import argparse
+import json
+import os
+import sqlite3
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+_DEFAULT_HOME = Path(os.environ.get("WHATSAPP_CLAUDE_DIR", str(Path.home() / "whatsapp-claude")))
+DEFAULT_DB    = _DEFAULT_HOME / "store" / "messages.db"
+
+
+def parse_duration(s: str) -> int:
+    s = s.strip().lower()
+    if s.endswith("min"): return int(s[:-3]) * 60
+    if s.endswith("h"):   return int(s[:-1]) * 3600
+    if s.endswith("s"):   return int(s[:-1])
+    return int(s)
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser()
+    p.add_argument("session_id")
+    p.add_argument("--poll",    default="10min")
+    p.add_argument("--timeout", default="2h")
+    p.add_argument("--db",      default=str(DEFAULT_DB))
+    return p.parse_args()
+
+
+def load_state(state_file: Path) -> int:
+    try:
+        return json.loads(state_file.read_text()).get("last_rowid", 0)
+    except (OSError, json.JSONDecodeError):
+        return 0
+
+
+def save_state(state_file: Path, last_rowid: int) -> None:
+    state_file.write_text(json.dumps({"last_rowid": last_rowid}))
+
+
+def init_rowid(db_path: Path) -> int:
+    """Return current max rowid so we only process future messages."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        row = conn.execute("SELECT MAX(rowid) FROM messages").fetchone()
+        return row[0] or 0
+    finally:
+        conn.close()
+
+
+def fetch_messages(db_path: Path, prefix: str, last_rowid: int) -> tuple[list[dict], int]:
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute("""
+            SELECT m.rowid, m.id, m.content, m.timestamp
+            FROM messages m
+            JOIN chats c ON m.chat_jid = c.jid
+            WHERE LOWER(c.name) = 'claude'
+              AND m.is_from_me = 0
+              AND LOWER(m.content) LIKE ?
+              AND m.rowid > ?
+            ORDER BY m.rowid ASC
+        """, (f"{prefix}%", last_rowid)).fetchall()
+    finally:
+        conn.close()
+
+    messages = [
+        {"id": row[1], "prompt": row[2][len(prefix):].strip(), "timestamp": row[3]}
+        for row in rows
+    ]
+    new_rowid = rows[-1][0] if rows else last_rowid
+    return messages, new_rowid
+
+
+def write_pending(output_file: Path, messages: list[dict]) -> None:
+    existing = []
+    if output_file.exists():
+        try:
+            existing = json.loads(output_file.read_text())
+        except (json.JSONDecodeError, OSError):
+            pass
+    seen_ids = {m["id"] for m in existing}
+    merged = existing + [m for m in messages if m["id"] not in seen_ids]
+    tmp = output_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(merged, indent=2))
+    tmp.rename(output_file)
+
+
+def log(prefix: str, msg: str) -> None:
+    ts = datetime.now().strftime("%H:%M:%S")
+    print(f"[{prefix} {ts}] {msg}", flush=True)
+
+
+def main() -> None:
+    args      = parse_args()
+    sid       = args.session_id.lower()
+    poll      = parse_duration(args.poll)
+    timeout   = parse_duration(args.timeout)
+    db_path   = Path(args.db)
+    out_file  = Path(f"/tmp/wa_claude_{sid}.json")
+    state_file = Path(f"/tmp/wa_monitor_{sid}.state")
+    prefix    = f"x {sid} "
+
+    log("wa_monitor", f"session='{sid}' poll={poll}s timeout={timeout}s")
+
+    last_rowid = load_state(state_file)
+    if last_rowid == 0:
+        last_rowid = init_rowid(db_path)
+        save_state(state_file, last_rowid)
+        log("wa_monitor", f"Initialized at rowid={last_rowid} (monitoring from now)")
+
+    last_activity = datetime.now(timezone.utc)
+
+    while True:
+        try:
+            messages, last_rowid = fetch_messages(db_path, prefix, last_rowid)
+            save_state(state_file, last_rowid)
+
+            if messages:
+                last_activity = datetime.now(timezone.utc)
+                write_pending(out_file, messages)
+                log("wa_monitor", f"{len(messages)} message(s) → {out_file}")
+            else:
+                idle = (datetime.now(timezone.utc) - last_activity).total_seconds()
+                log("wa_monitor", f"idle {int(idle//60)}m/{timeout//60}m")
+                if idle >= timeout:
+                    log("wa_monitor", "Idle timeout — stopping.")
+                    break
+
+        except Exception as e:
+            log("wa_monitor", f"Error: {e}")
+
+        time.sleep(poll)
+
+
+if __name__ == "__main__":
+    main()

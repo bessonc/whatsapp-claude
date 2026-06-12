@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""
+WhatsApp Bridge daemon - ephemeral Claude sessions.
+
+Watches the 'Claude' WhatsApp group for 'X SESSION_ID <prompt>' messages,
+invokes 'claude --print' for each one, and sends the response back via the
+bridge REST API (no MCP permissions needed for Claude subprocess).
+
+Tracks last processed rowid so it never rescans full DB history.
+Multiple sessions can run in parallel.
+
+Usage: python3 wa_bridge.py SESSION_ID [--poll INTERVAL] [--timeout DURATION]
+                                        [--db DB_PATH] [--model MODEL]
+                                        [--api URL]
+
+Capabilities in ephemeral sessions (claude --print inherits global settings):
+  - WebSearch: available by default
+  - Bash / SSH: add to ~/.claude/settings.json permissions.allow:
+      ["WebSearch(*)", "Bash(**)"]
+
+Defaults: --poll 10min  --timeout 2h  --api http://localhost:8080/api
+
+  Current models with 1M context ([1m] suffix):
+  claude-fable-5[1m]
+  claude-opus-4-8[1m]
+  claude-opus-4-7[1m]
+  claude-opus-4-6[1m]
+  claude-sonnet-4-6[1m]
+
+  Without 1M variant (200K context):
+  claude-haiku-4-5
+
+  Without [1m] suffix (base IDs, standard context):
+  claude-fable-5
+  claude-opus-4-8
+  claude-opus-4-7
+  claude-opus-4-6
+  claude-sonnet-4-6
+
+"""
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+
+_DEFAULT_HOME = Path(os.environ.get("WHATSAPP_CLAUDE_DIR", str(Path.home() / "whatsapp-claude")))
+DEFAULT_DB    = _DEFAULT_HOME / "store" / "messages.db"
+DEFAULT_API   = "http://localhost:8080/api"
+
+
+def parse_duration(s: str) -> int:
+    s = s.strip().lower()
+    if s.endswith("min"): return int(s[:-3]) * 60
+    if s.endswith("h"):   return int(s[:-1]) * 3600
+    if s.endswith("s"):   return int(s[:-1])
+    return int(s)
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser()
+    p.add_argument("session_id")
+    p.add_argument("--poll",    default="10min")
+    p.add_argument("--timeout", default="2h")
+    p.add_argument("--db",      default=str(DEFAULT_DB))
+    p.add_argument("--model",   default="")
+    p.add_argument("--api",     default=DEFAULT_API)
+    p.add_argument("--tools",   default="WebSearch,Bash",
+                   help="Comma-separated tools to allow in claude --print (default: WebSearch,Bash)")
+    return p.parse_args()
+
+
+# ── DB helpers ────────────────────────────────────────────────────────────────
+
+def load_state(state_file: Path) -> int:
+    try:
+        return json.loads(state_file.read_text()).get("last_rowid", 0)
+    except (OSError, json.JSONDecodeError):
+        return 0
+
+
+def save_state(state_file: Path, last_rowid: int) -> None:
+    state_file.write_text(json.dumps({"last_rowid": last_rowid}))
+
+
+def init_rowid(db_path: Path) -> int:
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        row = conn.execute("SELECT MAX(rowid) FROM messages").fetchone()
+        return row[0] or 0
+    finally:
+        conn.close()
+
+
+def get_group_jid(db_path: Path) -> str:
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT jid FROM chats WHERE LOWER(name) = 'claude' LIMIT 1"
+        ).fetchone()
+        if not row:
+            raise RuntimeError("'Claude' group not found in DB")
+        return row[0]
+    finally:
+        conn.close()
+
+
+def fetch_messages(db_path: Path, prefix: str, last_rowid: int) -> tuple[list[dict], int]:
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute("""
+            SELECT m.rowid, m.id, m.content, m.timestamp
+            FROM messages m
+            JOIN chats c ON m.chat_jid = c.jid
+            WHERE LOWER(c.name) = 'claude'
+              AND m.is_from_me = 0
+              AND LOWER(m.content) LIKE ?
+              AND m.rowid > ?
+            ORDER BY m.rowid ASC
+        """, (f"{prefix}%", last_rowid)).fetchall()
+    finally:
+        conn.close()
+
+    messages = [
+        {"id": row[1], "prompt": row[2][len(prefix):].strip(), "timestamp": row[3]}
+        for row in rows
+    ]
+    new_rowid = rows[-1][0] if rows else last_rowid
+    return messages, new_rowid
+
+
+# ── Claude + WA helpers ───────────────────────────────────────────────────────
+
+ANSI_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text)
+
+
+def ask_claude(prompt: str, model: str, allowed_tools: list[str]) -> str:
+    """Run claude --print and return the response text."""
+    cmd = ["claude", "--print"]
+    if model:
+        cmd += ["--model", model]
+    if allowed_tools:
+        cmd += ["--allowedTools", ",".join(allowed_tools)]
+
+    result = subprocess.run(
+        cmd,
+        input=prompt,
+        capture_output=True, text=True, timeout=180,
+        cwd=str(Path.home()),
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr[:300] or "claude --print failed")
+    return strip_ansi(result.stdout).strip()
+
+
+def send_whatsapp(api_base: str, group_jid: str, message: str) -> None:
+    resp = requests.post(
+        f"{api_base}/send",
+        json={"recipient": group_jid, "message": message},
+        timeout=10,
+    )
+    resp.raise_for_status()
+
+
+# ── Main loop ─────────────────────────────────────────────────────────────────
+
+def log(sid: str, msg: str) -> None:
+    ts = datetime.now().strftime("%H:%M:%S")
+    print(f"[wa_bridge/{sid} {ts}] {msg}", flush=True)
+
+
+def main() -> None:
+    args       = parse_args()
+    sid        = args.session_id.lower()
+    poll       = parse_duration(args.poll)
+    timeout    = parse_duration(args.timeout)
+    db_path    = Path(args.db)
+    model      = args.model
+    api_base   = args.api
+    allowed_tools = [t.strip() for t in args.tools.split(",") if t.strip()]
+    prefix     = f"x {sid} "
+    state_file = Path(f"/tmp/wa_bridge_{sid}.state")
+
+    log(sid, f"poll={poll}s timeout={timeout}s model={model or 'default'}")
+
+    group_jid = get_group_jid(db_path)
+    log(sid, f"Claude group JID: {group_jid}")
+
+    last_rowid = load_state(state_file)
+    if last_rowid == 0:
+        last_rowid = init_rowid(db_path)
+        save_state(state_file, last_rowid)
+        log(sid, f"Initialized at rowid={last_rowid} (monitoring from now)")
+
+    last_activity = datetime.now(timezone.utc)
+
+    while True:
+        try:
+            messages, last_rowid = fetch_messages(db_path, prefix, last_rowid)
+            save_state(state_file, last_rowid)
+
+            for msg in messages:
+                last_activity = datetime.now(timezone.utc)
+                log(sid, f"Processing: {msg['prompt'][:60]}")
+                try:
+                    full_prompt = (
+                        f"[WhatsApp bridge — session '{sid}']\n"
+                        f"{msg['prompt']}\n\n"
+                        f"Instructions:\n"
+                        f"- For any real-time or current information (weather, news, prices, "
+                        f"live data, recent events), use the WebSearch tool — do not answer from memory.\n"
+                        f"- For local commands or file operations, use the Bash tool.\n"
+                        f"- Answer concisely. Your response will be sent directly to WhatsApp."
+                    )
+                    response = ask_claude(full_prompt, model, allowed_tools)
+                    wa_message = f"{sid}: {response}"
+                    send_whatsapp(api_base, group_jid, wa_message)
+                    print(wa_message)  # also echo to terminal
+                    log(sid, "Sent.")
+                except Exception as e:
+                    log(sid, f"Failed to process message: {e}")
+                    try:
+                        send_whatsapp(api_base, group_jid, f"{sid}: ⚠ Error: {e}")
+                    except Exception:
+                        pass
+
+            if not messages:
+                idle = (datetime.now(timezone.utc) - last_activity).total_seconds()
+                log(sid, f"idle {int(idle//60)}m/{timeout//60}m")
+                if idle >= timeout:
+                    log(sid, "Idle timeout — stopping.")
+                    send_whatsapp(api_base, group_jid,
+                                  f"{sid}: ⏹ No activity for {timeout//60}m — bridge stopped. "
+                                  f"Use /bridge to restart.")
+                    break
+
+        except Exception as e:
+            log(sid, f"Loop error: {e}")
+
+        time.sleep(poll)
+
+
+if __name__ == "__main__":
+    main()

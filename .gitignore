@@ -1,0 +1,11 @@
+# generated artifacts
+packaging/*.tar.gz
+
+# Claude local settings
+.claude/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
