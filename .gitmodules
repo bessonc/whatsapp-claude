@@ -1,3 +1,4 @@
 [submodule "whatsapp-mcp"]
 	path = whatsapp-mcp
 	url = https://github.com/rmetrich/whatsapp-mcp.git
+	ignore = dirty
