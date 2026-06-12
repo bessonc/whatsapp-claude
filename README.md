@@ -84,6 +84,18 @@ whatsapp-claude-setup
 WHATSAPP_CLAUDE_DIR=/opt/mydir bash packaging/install.sh
 ```
 
+## WhatsApp group setup
+
+Before anything works, **create a WhatsApp group on your phone** named **`Claude`** and add yourself as the only member. This is the group the daemons listen to and reply in.
+
+If you prefer a different name, pass `--group` to `wa_bridge.py` / `wa_monitor.py`:
+
+```bash
+python3 ~/whatsapp-claude/wa_bridge.py foo --group "My AI"
+```
+
+The group name is case-insensitive.
+
 ## Starting the bridge
 
 The Go bridge **must be running** before anything else works. On first start it displays a QR code — scan it with WhatsApp on your phone.
@@ -164,6 +176,7 @@ Useful options:
 |---|---|---|
 | `--poll` | `10min` | `--poll 1min`, `--poll 5min` |
 | `--timeout` | `2h` | `--timeout 1h`, `--timeout 30min` |
+| `--group` | `Claude` | `--group "My AI"` |
 | `--tools` | `WebSearch,Bash` | `--tools WebSearch,Bash,Read` |
 | `--model` | (session default) | `--model claude-haiku-4-5` |
 | `--db` | `~/whatsapp-claude/store/messages.db` | custom path |

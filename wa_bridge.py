@@ -74,6 +74,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--api",     default=DEFAULT_API)
     p.add_argument("--tools",   default="WebSearch,Bash",
                    help="Comma-separated tools to allow in claude --print (default: WebSearch,Bash)")
+    p.add_argument("--group",   default="Claude",
+                   help="Name of the WhatsApp group to monitor (default: Claude)")
     return p.parse_args()
 
 
@@ -99,14 +101,15 @@ def init_rowid(db_path: Path) -> int:
         conn.close()
 
 
-def get_group_jid(db_path: Path) -> str:
+def get_group_jid(db_path: Path, group_name: str) -> str:
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         row = conn.execute(
-            "SELECT jid FROM chats WHERE LOWER(name) = 'claude' LIMIT 1"
+            "SELECT jid FROM chats WHERE LOWER(name) = ? LIMIT 1",
+            (group_name.lower(),)
         ).fetchone()
         if not row:
-            raise RuntimeError("'Claude' group not found in DB")
+            raise RuntimeError(f"WhatsApp group '{group_name}' not found in DB")
         return row[0]
     finally:
         conn.close()
@@ -118,7 +121,7 @@ def _ts_str(dt: datetime) -> str:
     return s[:-2] + ':' + s[-2:]
 
 
-def fetch_messages(db_path: Path, prefix: str, last_rowid: int,
+def fetch_messages(db_path: Path, group_name: str, prefix: str, last_rowid: int,
                    since_ts: str) -> tuple[list[dict], int]:
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
@@ -126,13 +129,13 @@ def fetch_messages(db_path: Path, prefix: str, last_rowid: int,
             SELECT m.rowid, m.id, m.content, m.timestamp
             FROM messages m
             JOIN chats c ON m.chat_jid = c.jid
-            WHERE LOWER(c.name) = 'claude'
+            WHERE LOWER(c.name) = ?
               AND m.is_from_me = 0
               AND LOWER(m.content) LIKE ?
               AND m.rowid > ?
               AND m.timestamp >= ?
             ORDER BY m.rowid ASC
-        """, (f"{prefix}%", last_rowid, since_ts)).fetchall()
+        """, (group_name.lower(), f"{prefix}%", last_rowid, since_ts)).fetchall()
     finally:
         conn.close()
 
@@ -196,14 +199,15 @@ def main() -> None:
     db_path    = Path(args.db)
     model      = args.model
     api_base   = args.api
+    group_name = args.group
     allowed_tools = [t.strip() for t in args.tools.split(",") if t.strip()]
     prefix     = f"x {sid} "
     state_file = Path(f"/tmp/wa_bridge_{sid}.state")
 
-    log(sid, f"poll={poll}s timeout={timeout}s model={model or 'default'}")
+    log(sid, f"poll={poll}s timeout={timeout}s model={model or 'default'} group='{group_name}'")
 
-    group_jid = get_group_jid(db_path)
-    log(sid, f"Claude group JID: {group_jid}")
+    group_jid = get_group_jid(db_path, group_name)
+    log(sid, f"Group JID: {group_jid}")
 
     # Record start time — used to ignore messages the bridge re-syncs from history
     daemon_start_ts = _ts_str(datetime.now())
@@ -218,7 +222,7 @@ def main() -> None:
 
     while True:
         try:
-            messages, last_rowid = fetch_messages(db_path, prefix, last_rowid, daemon_start_ts)
+            messages, last_rowid = fetch_messages(db_path, group_name, prefix, last_rowid, daemon_start_ts)
             save_state(state_file, last_rowid)
 
             for msg in messages:

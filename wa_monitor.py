@@ -40,6 +40,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--poll",    default="10min")
     p.add_argument("--timeout", default="2h")
     p.add_argument("--db",      default=str(DEFAULT_DB))
+    p.add_argument("--group",   default="Claude",
+                   help="Name of the WhatsApp group to monitor (default: Claude)")
     return p.parse_args()
 
 
@@ -70,7 +72,7 @@ def _ts_str(dt: datetime) -> str:
     return s[:-2] + ':' + s[-2:]
 
 
-def fetch_messages(db_path: Path, prefix: str, last_rowid: int,
+def fetch_messages(db_path: Path, group_name: str, prefix: str, last_rowid: int,
                    since_ts: str) -> tuple[list[dict], int]:
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
@@ -78,13 +80,13 @@ def fetch_messages(db_path: Path, prefix: str, last_rowid: int,
             SELECT m.rowid, m.id, m.content, m.timestamp
             FROM messages m
             JOIN chats c ON m.chat_jid = c.jid
-            WHERE LOWER(c.name) = 'claude'
+            WHERE LOWER(c.name) = ?
               AND m.is_from_me = 0
               AND LOWER(m.content) LIKE ?
               AND m.rowid > ?
               AND m.timestamp >= ?
             ORDER BY m.rowid ASC
-        """, (f"{prefix}%", last_rowid, since_ts)).fetchall()
+        """, (group_name.lower(), f"{prefix}%", last_rowid, since_ts)).fetchall()
     finally:
         conn.close()
 
@@ -117,15 +119,16 @@ def log(prefix: str, msg: str) -> None:
 
 def main() -> None:
     args      = parse_args()
-    sid       = args.session_id.lower()
-    poll      = parse_duration(args.poll)
-    timeout   = parse_duration(args.timeout)
-    db_path   = Path(args.db)
-    out_file  = Path(f"/tmp/wa_claude_{sid}.json")
+    sid        = args.session_id.lower()
+    poll       = parse_duration(args.poll)
+    timeout    = parse_duration(args.timeout)
+    db_path    = Path(args.db)
+    group_name = args.group
+    out_file   = Path(f"/tmp/wa_claude_{sid}.json")
     state_file = Path(f"/tmp/wa_monitor_{sid}.state")
-    prefix    = f"x {sid} "
+    prefix     = f"x {sid} "
 
-    log("wa_monitor", f"session='{sid}' poll={poll}s timeout={timeout}s")
+    log("wa_monitor", f"session='{sid}' poll={poll}s timeout={timeout}s group='{group_name}'")
 
     # Record start time — used to ignore messages the bridge re-syncs from history
     daemon_start_ts = _ts_str(datetime.now())
@@ -140,7 +143,7 @@ def main() -> None:
 
     while True:
         try:
-            messages, last_rowid = fetch_messages(db_path, prefix, last_rowid, daemon_start_ts)
+            messages, last_rowid = fetch_messages(db_path, group_name, prefix, last_rowid, daemon_start_ts)
             save_state(state_file, last_rowid)
 
             if messages:
