@@ -27,6 +27,12 @@ Phone → WhatsApp ─── Go bridge (port 8080) ─── messages.db
          WhatsApp reply            Claude processes & replies
 ```
 
+## Example
+
+![WhatsApp bridge in action](screenshot.png)
+
+*Asking for the output of a remote command via WhatsApp — Claude runs it over SSH and replies directly in the group.*
+
 ## Prerequisites
 
 | Tool | Install on Fedora |
