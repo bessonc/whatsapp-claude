@@ -26,6 +26,15 @@ _DEFAULT_HOME = Path(os.environ.get("WHATSAPP_CLAUDE_DIR", str(Path.home() / "wh
 DEFAULT_DB    = _DEFAULT_HOME / "store" / "messages.db"
 
 
+def load_config() -> dict:
+    """Read whatsapp.json from the install dir; return empty dict if absent/invalid."""
+    path = _DEFAULT_HOME / "whatsapp.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 def parse_duration(s: str) -> int:
     s = s.strip().lower()
     if s.endswith("min"): return int(s[:-3]) * 60
@@ -35,13 +44,16 @@ def parse_duration(s: str) -> int:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser()
+    cfg = load_config()
+    p = argparse.ArgumentParser(
+        description="WhatsApp monitor daemon — writes pending messages for the /whatsapp Claude skill",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
     p.add_argument("session_id")
-    p.add_argument("--poll",    default="10min")
-    p.add_argument("--timeout", default="2h")
-    p.add_argument("--db",      default=str(DEFAULT_DB))
-    p.add_argument("--group",   default="Claude",
-                   help="Name of the WhatsApp group to monitor (default: Claude)")
+    p.add_argument("--poll",    default=cfg.get("poll",    "10min"),  help="Poll interval")
+    p.add_argument("--timeout", default=cfg.get("timeout", "2h"),     help="Idle timeout before stopping")
+    p.add_argument("--group",   default=cfg.get("group",   "Claude"), help="WhatsApp group name to monitor")
+    p.add_argument("--db",      default=str(DEFAULT_DB),              help="Path to messages.db")
     return p.parse_args()
 
 

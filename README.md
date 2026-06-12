@@ -29,7 +29,7 @@ Phone → WhatsApp ─── Go bridge (port 8080) ─── messages.db
 
 ## Example
 
-![WhatsApp bridge in action](screenshot.png)
+<img src="screenshot.png" width="200" alt="WhatsApp bridge in action">
 
 *Asking for the output of a remote command via WhatsApp — Claude runs it over SSH and replies directly in the group.*
 
@@ -88,6 +88,26 @@ whatsapp-claude-setup
 
 ```bash
 WHATSAPP_CLAUDE_DIR=/opt/mydir bash packaging/install.sh
+```
+
+### Updating an existing manual install
+
+Pull the latest code and rebuild — your config (`whatsapp.json`), data (`store/`), and systemd service are untouched:
+
+```bash
+cd ~/devel/whatsapp
+git pull --recurse-submodules          # update code + submodule
+
+# Rebuild the Go binary
+cd whatsapp-mcp/whatsapp-bridge
+GOTOOLCHAIN=auto GOSUMDB=sum.golang.org go build -o ~/whatsapp-claude/bin/whatsapp-bridge main.go
+cd ../..
+
+# Copy updated Python scripts
+cp wa_bridge.py wa_monitor.py ~/whatsapp-claude/
+
+# Restart if using systemd
+systemctl --user restart whatsapp-bridge
 ```
 
 ## WhatsApp group setup
@@ -203,6 +223,20 @@ Multiple sessions in parallel:
 nohup python3 ~/whatsapp-claude/wa_bridge.py chris --poll 5min > ~/whatsapp-claude/wa_bridge_chris.log 2>&1 &
 nohup python3 ~/whatsapp-claude/wa_bridge.py tof   --poll 5min > ~/whatsapp-claude/wa_bridge_tof.log   2>&1 &
 ```
+
+## Configuration file
+
+`~/whatsapp-claude/whatsapp.json` sets defaults for all daemons. CLI arguments override it.
+
+```json
+{
+  "group":   "Claude",
+  "poll":    "10min",
+  "timeout": "2h"
+}
+```
+
+Edit it to change defaults permanently without modifying launch commands.
 
 ## Environment variables
 

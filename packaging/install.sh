@@ -64,7 +64,13 @@ yellow "Installing Python scripts..."
 cp "$SOURCE_DIR/wa_bridge.py"  "$INSTALL_DIR/wa_bridge.py"
 cp "$SOURCE_DIR/wa_monitor.py" "$INSTALL_DIR/wa_monitor.py"
 chmod +x "$INSTALL_DIR/wa_bridge.py" "$INSTALL_DIR/wa_monitor.py"
-green "  wa_bridge.py, wa_monitor.py installed"
+if [[ ! -f "$INSTALL_DIR/whatsapp.json" ]]; then
+    cp "$SOURCE_DIR/whatsapp.json" "$INSTALL_DIR/whatsapp.json"
+    green "  wa_bridge.py, wa_monitor.py, whatsapp.json installed"
+else
+    yellow "  whatsapp.json already exists — keeping your config (not overwritten)"
+    green "  wa_bridge.py, wa_monitor.py installed"
+fi
 
 # ── install and patch MCP server ──────────────────────────────────────────────
 

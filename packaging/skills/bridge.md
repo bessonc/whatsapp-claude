@@ -22,8 +22,7 @@ Parse `$ARGUMENTS`: `SESSION_ID [POLL_INTERVAL [IDLE_TIMEOUT]]`
 Start the bridge daemon in the background (`run_in_background: true`):
 ```bash
 python3 ~/whatsapp-claude/wa_bridge.py SESSION_ID \
-  --poll POLL_INTERVAL --timeout IDLE_TIMEOUT \
-  --tools WebSearch,Bash
+  --poll POLL_INTERVAL --timeout IDLE_TIMEOUT
 ```
 
 Confirm in terminal and send to WhatsApp:
@@ -38,12 +37,13 @@ session gets a fully capable Claude with:
 
 | Capability | Status |
 |---|---|
-| Web search | ✅ enabled via `--tools WebSearch` |
-| Bash / local commands / SSH | ✅ enabled via `--tools Bash` |
+| Web search | ✅ `WebSearch` (default) |
+| Bash / local commands / SSH | ✅ `Bash` (default) |
+| Read files / on-demand skills | ✅ `Read` (default) |
 | MCP tools | ✅ all configured MCPs |
-| Read files | ✅ default |
 
-Customize with `--tools WebSearch,Bash,Edit` etc. (comma-separated Claude tool names).
+Defaults come from `~/whatsapp-claude/whatsapp.json` (`tools` key).
+Override per-session with `--tools WebSearch,Bash,Read,Edit` etc.
 
 ## Usage from WhatsApp
 
